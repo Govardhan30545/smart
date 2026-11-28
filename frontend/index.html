@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Smart Campus Energy Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 24px; }
+    .header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+    h1 { margin: 0 0 4px 0; }
+    .sub { color: #94a3b8; font-size: 0.9rem; }
+    .toolbar { display: flex; gap: 10px; flex-wrap: wrap; }
+    button { background: #2563eb; color: white; border: none; padding: 10px 14px; border-radius: 6px; cursor: pointer; font-weight: bold; }
+    button:hover { background: #1d4ed8; }
+    button.warn { background: #dc2626; }
+    button.warn:hover { background: #b91c1c; }
+    button.secondary { background: #334155; }
+    button.secondary:hover { background: #475569; }
+    .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .kpi { background: #1e293b; padding: 18px; border-radius: 10px; border-top: 4px solid #38bdf8; }
+    .kpi-label { color: #94a3b8; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.5px; }
+    .kpi-val { font-size: 1.8rem; font-weight: bold; margin-top: 6px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .card { background: #1e293b; padding: 18px; border-radius: 10px; border-left: 5px solid #22c55e; }
+    .card.alert { border-left-color: #ef4444; background: #2a161d; }
+    .kw { font-size: 2rem; font-weight: bold; margin: 8px 0; }
+    .meta { color: #cbd5e1; font-size: 0.9rem; line-height: 1.5; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 0.8rem; font-weight: bold; }
+    .NORMAL { background: #14532d; color: #86efac; }
+    .ALERT { background: #7f1d1d; color: #fca5a5; }
+    .panel { background: #1e293b; padding: 20px; border-radius: 10px; margin-bottom: 24px; }
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 10px; border-bottom: 1px solid #334155; }
+    th { color: #94a3b8; }
+    .form-row { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+    input { background: #0f172a; border: 1px solid #475569; color: white; padding: 8px; border-radius: 6px; width: 90px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>Smart Campus Energy Monitoring System</h1>
+      <div class="sub" id="updated">Connecting to campus meters...</div>
+    </div>
+    <div class="toolbar">
+      <button id="simToggleBtn" class="secondary" onclick="toggleSimulation()">Simulator: ON</button>
+      <button class="warn" onclick="triggerSpike()">Simulate Overload Spike</button>
+      <button onclick="downloadCSV()">Export CSV Report</button>
+    </div>
+  </div>
+
+  <div class="kpi-row">
+    <div class="kpi">
+      <div class="kpi-label">Total Campus Load</div>
+      <div class="kpi-val"><span id="totalKw">--</span> kW</div>
+    </div>
+    <div class="kpi" style="border-top-color: #f59e0b;">
+      <div class="kpi-label">Est. Hourly Cost (@ ₹<span id="tariffDisplay">8.50</span>/kWh)</div>
+      <div class="kpi-val">₹<span id="totalCost">--</span> / hr</div>
+    </div>
+    <div class="kpi" style="border-top-color: #10b981;">
+      <div class="kpi-label">Carbon Footprint Rate</div>
+      <div class="kpi-val"><span id="totalCo2">--</span> kg CO₂/hr</div>
+    </div>
+  </div>
+
+  <div class="grid" id="zonesGrid"></div>
+
+  <div class="panel">
+    <h3 style="margin-top:0;">Real-Time Building Load Trend (kW)</h3>
+    <canvas id="energyChart" height="80"></canvas>
+  </div>
+
+  <div class="two-col">
+    <div class="panel">
+      <h3 style="margin-top:0;">Recent Threshold Breach Alerts</h3>
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Zone</th><th>Load</th><th>Source</th></tr>
+        </thead>
+        <tbody id="alertsBody">
+          <tr><td colspan="4" style="color:#94a3b8;">No alerts recorded yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0;">Tariff & Zone Threshold Controls</h3>
+      <div class="form-row">
+        <label>Electricity Tariff (₹/kWh):</label>
+        <input type="number" step="0.1" id="tariffInput" value="8.5" />
+      </div>
+      <div id="limitInputs"></div>
+      <button onclick="saveConfig()">Apply Settings</button>
+      <span id="saveMsg" style="margin-left:10px; color:#86efac; font-size:0.9rem;"></span>
+    </div>
+  </div>
+
+  <script>
+    const API = "http://127.0.0.1:5000";
+    let simEnabled = true;
+
+    const ctx = document.getElementById("energyChart").getContext("2d");
+    const energyChart = new Chart(ctx, {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [
+          { label: "Academic Block A", data: [], borderColor: "#38bdf8", tension: 0.3 },
+          { label: "Computer Science Lab", data: [], borderColor: "#a855f7", tension: 0.3 },
+          { label: "Central Library", data: [], borderColor: "#f59e0b", tension: 0.3 },
+          { label: "Boys Hostel", data: [], borderColor: "#ef4444", tension: 0.3 }
+        ]
+      },
+      options: {
+        responsive: true,
+        animation: false,
+        scales: {
+          x: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" }, beginAtZero: true }
+        },
+        plugins: { legend: { labels: { color: "#f8fafc" } } }
+      }
+    });
+
+    async function loadConfig() {
+      const res = await fetch(`${API}/api/config`);
+      const data = await res.json();
+      simEnabled = data.config.simulation_enabled;
+      document.getElementById("tariffInput").value = data.config.tariff_inr_per_kwh;
+      document.getElementById("simToggleBtn").textContent = `Simulator: ${simEnabled ? "ON" : "PAUSED"}`;
+
+      document.getElementById("limitInputs").innerHTML = data.zones.map(z => `
+        <div class="form-row">
+          <label style="width:180px;">${z.name} Limit (kW):</label>
+          <input type="number" step="1" id="limit-${z.id}" value="${z.limit_kw}" />
+        </div>
+      `).join("");
+    }
+
+    async function saveConfig() {
+      const tariff = parseFloat(document.getElementById("tariffInput").value);
+      const limits = {
+        "block-a": parseFloat(document.getElementById("limit-block-a").value),
+        "cs-lab": parseFloat(document.getElementById("limit-cs-lab").value),
+        "library": parseFloat(document.getElementById("limit-library").value),
+        "hostel-1": parseFloat(document.getElementById("limit-hostel-1").value)
+      };
+      await fetch(`${API}/api/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tariff_inr_per_kwh: tariff, limits })
+      });
+      document.getElementById("saveMsg").textContent = "Saved!";
+      setTimeout(() => document.getElementById("saveMsg").textContent = "", 2000);
+      fetchEnergy();
+    }
+
+    async function toggleSimulation() {
+      simEnabled = !simEnabled;
+      await fetch(`${API}/api/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ simulation_enabled: simEnabled })
+      });
+      document.getElementById("simToggleBtn").textContent = `Simulator: ${simEnabled ? "ON" : "PAUSED"}`;
+    }
+
+    async function triggerSpike() {
+      await fetch(`${API}/api/readings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ zone_id: "cs-lab", power_kw: 48.5, voltage_v: 224.2, source: "MANUAL_SPIKE_TEST" })
+      });
+      fetchEnergy();
+    }
+
+    function downloadCSV() {
+      window.location.href = `${API}/api/export/csv`;
+    }
+
+    async function fetchEnergy() {
+      try {
+        const [liveRes, histRes, alertRes] = await Promise.all([
+          fetch(`${API}/api/readings/live`),
+          fetch(`${API}/api/readings/history`),
+          fetch(`${API}/api/alerts`)
+        ]);
+        const data = await liveRes.json();
+        const history = await histRes.json();
+        const alerts = await alertRes.json();
+
+        document.getElementById("totalKw").textContent = data.total_kw;
+        document.getElementById("tariffDisplay").textContent = data.tariff_rate.toFixed(2);
+        document.getElementById("totalCost").textContent = data.total_hourly_cost_inr.toFixed(2);
+        document.getElementById("totalCo2").textContent = data.total_hourly_co2_kg.toFixed(2);
+        document.getElementById("updated").textContent = "Last updated: " + new Date(data.timestamp).toLocaleTimeString();
+
+        document.getElementById("zonesGrid").innerHTML = data.zones.map(z => `
+          <div class="card ${z.status === 'ALERT' ? 'alert' : ''}">
+            <div><strong>${z.zone_name}</strong></div>
+            <div class="kw">${z.power_kw} kW</div>
+            <div class="meta">
+              Limit: ${z.limit_kw} kW | ${z.voltage_v} V<br/>
+              Cost: <strong>₹${z.hourly_cost_inr}/hr</strong> | CO₂: <strong>${z.hourly_co2_kg} kg/hr</strong>
+            </div>
+            <div style="margin-top:10px;"><span class="badge ${z.status}">${z.status}</span></div>
+          </div>
+        `).join("");
+
+        const grouped = {};
+        history.forEach(row => {
+          const timeLabel = new Date(row.timestamp).toLocaleTimeString();
+          if (!grouped[timeLabel]) grouped[timeLabel] = {};
+          grouped[timeLabel][row.zone_id] = row.power_kw;
+        });
+
+        const labels = Object.keys(grouped);
+        energyChart.data.labels = labels;
+        energyChart.data.datasets[0].data = labels.map(t => grouped[t]["block-a"] ?? null);
+        energyChart.data.datasets[1].data = labels.map(t => grouped[t]["cs-lab"] ?? null);
+        energyChart.data.datasets[2].data = labels.map(t => grouped[t]["library"] ?? null);
+        energyChart.data.datasets[3].data = labels.map(t => grouped[t]["hostel-1"] ?? null);
+        energyChart.update();
+
+        if (alerts.length > 0) {
+          document.getElementById("alertsBody").innerHTML = alerts.map(a => `
+            <tr>
+              <td>${new Date(a.timestamp).toLocaleTimeString()}</td>
+              <td>${a.zone_name}</td>
+              <td style="color:#fca5a5; font-weight:bold;">${a.power_kw} kW</td>
+              <td>${a.source}</td>
+            </tr>
+          `).join("");
+        }
+      } catch (err) {
+        document.getElementById("updated").textContent = "Error: Make sure Flask server.py is running on port 5000.";
+      }
+    }
+
+    loadConfig();
+    fetchEnergy();
+    setInterval(fetchEnergy, 3000);
+  </script>
+</body>
+</html>
